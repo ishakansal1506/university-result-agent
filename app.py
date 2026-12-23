@@ -27,44 +27,48 @@ with c2:
 
 def find_roll_and_marks_cols(df):
     cols = list(df.columns)
-    roll_col = None
-    marks_col = None
-    for col in cols:
-        c_low = str(col).strip().lower()
-        if any(k in c_low for k in ("roll", "univ", "id", "reg")):
-            roll_col = col
-        elif any(k in c_low for k in ("mark", "score", "obt", "total", "ce", "st", "pct", "%")):
-            marks_col = col
+    names = {col: str(col).strip().lower() for col in cols}
+
+    roll_col = next((c for c in cols if "roll" in names[c]), None)
     if roll_col is None:
-        roll_col = next(iter(cols))
-    if marks_col is None:
-        marks_col = cols.pop() if len(cols) > 1 else roll_col
-    return roll_col, marks_col
+        roll_col = next((c for c in cols if any(k in names[c] for k in ("univ", "reg", "id"))), cols[0])
+
+    # Naam, serial number wagairah marks nahi hote
+    skip = ("name", "roll", "s.no", "sr.no", "sr no", "s no", "email", "phone", "mobile", "group", "section")
+    others = [c for c in cols
+              if c != roll_col and names[c] != "#" and not any(k in names[c] for k in skip)]
+
+    # 1) Heading mein mark/score/obtained ho
+    for c in others:
+        if any(k in names[c] for k in ("mark", "score", "obt")):
+            return roll_col, c
+
+    # 2) Warna sabse aakhri column jisme zyaadatar numbers ya AB hon
+    for c in reversed(others):
+        values = df[c].dropna().astype(str).str.strip().str.lower()
+        if len(values) == 0:
+            continue
+        ok = pd.to_numeric(values, errors="coerce").notna() | values.isin(["ab", "a", "absent", "-"])
+        if ok.mean() >= 0.8:
+            return roll_col, c
+
+    raise ValueError("Marks wala column nahi mila. Heading mein 'Marks' likhein.")
 
 if st.button("🚀 Generate Result Analysis Excel", type="primary"):
     if not marks_uploaded or not template_uploaded:
         st.error("Please dono files (Marks file aur University Template) upload karein!")
     else:
         try:
-            marks_file = marks_uploaded.name
-            template_file = template_uploaded.name
-            with open(marks_file, "wb") as f:
-                f.write(marks_uploaded.getbuffer())
-            with open(template_file, "wb") as f:
-                f.write(template_uploaded.getbuffer())
-
-            df = pd.read_excel(marks_file) if marks_file.endswith(('.xlsx', '.xls')) else pd.read_csv(marks_file)
+            if marks_uploaded.name.endswith(".csv"):
+                df = pd.read_csv(marks_uploaded)
+            else:
+                df = pd.read_excel(marks_uploaded)
+            marks_uploaded.seek(0)
             df = df.dropna(how="all")
             roll_col, marks_col = find_roll_and_marks_cols(df)
 
-            absent_rolls = list()
-            r0_39 = 0
-            r40_49 = 0
-            r50_59 = 0
-            r60_69 = 0
-            r70_79 = 0
-            r80_89 = 0
-            r90_100 = 0
+            absent_rolls = []
+            r0_39 = r40_49 = r50_59 = r60_69 = r70_79 = r80_89 = r90_100 = 0
 
             for _, row in df.iterrows():
                 raw_roll = row.get(roll_col)
@@ -113,7 +117,8 @@ if st.button("🚀 Generate Result Analysis Excel", type="primary"):
                     else:
                         r90_100 += 1
 
-            wb = openpyxl.load_workbook(template_file)
+            wb = openpyxl.load_workbook(template_uploaded)
+            template_uploaded.seek(0)
             ws = wb.active
 
             ws["B1"].value = f"{exam_type} ({batch_sem}-{sub_code}({sub_name}))"
@@ -146,6 +151,7 @@ if st.button("🚀 Generate Result Analysis Excel", type="primary"):
             with open(output_path, "rb") as file:
                 total_present = r0_39 + r40_49 + r50_59 + r60_69 + r70_79 + r80_89 + r90_100
                 st.success(f"✅ 1 Second mein taiyar! Present: {total_present} | Absent/Zero: {len(absent_rolls)}")
+                st.info(f"Marks is column se liye gaye: {marks_col}")
                 st.download_button(
                     label="📥 Download Final Result Analysis (.xlsx)",
                     data=file,
